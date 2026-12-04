@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Oficina Mecânica</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=2">
+</head>
+<body>
+{# ---------- Funções e contadores do painel ---------- #}
+{% macro brl(v) -%}
+R$ {{ "{:,.2f}".format(v).replace(",", "#").replace(".", ",").replace("#", ".") }}
+{%- endmacro %}
+{% set classe = {'aberta': 's-aberta', 'em andamento': 's-andamento', 'concluída': 's-concluida'} %}
+{% set total = ordens | length %}
+{% set abertas = ordens | selectattr('status', 'equalto', 'aberta') | list | length %}
+{% set andamento = ordens | selectattr('status', 'equalto', 'em andamento') | list | length %}
+{% set concluidas = ordens | selectattr('status', 'equalto', 'concluída') | list | length %}
+{% set soma = ordens | sum(attribute='valor') %}
+{# Se um formulário voltou com erro, abre a aba dele #}
+{% set aba_inicial = 'nova-ordem' if 'descricao' in form else ('novo-veiculo' if 'placa' in form else '') %}
+
+    <header class="topo">
+        <div class="topo-conteudo">
+            <div class="marca">
+                <span class="logo" aria-hidden="true">OM</span>
+                <div>
+                    <h1>Oficina Mecânica</h1>
+                    <p>Clientes, veículos e ordens de serviço</p>
+                </div>
+            </div>
+            <div class="topo-resumo">
+                {{ veiculos | length }} veículo(s) cadastrado(s)
+                · {{ usuario }} ·
+                <form class="form-logout" action="{{ url_for('logout') }}" method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit">Sair</button>
+                </form>
+            </div>
+        </div>
+    </header>
+
+    <main class="pagina" data-aba-inicial="{{ aba_inicial }}">
+
+        <!-- Mensagens de sucesso e erro -->
+        {% with mensagens = get_flashed_messages(with_categories=true) %}
+        {% if mensagens %}
+        <section class="avisos">
+            {% for categoria, texto in mensagens %}
+            <div class="aviso aviso-{{ categoria }}" role="{{ 'alert' if categoria == 'erro' else 'status' }}">
+                <span>{{ texto }}</span>
+                <button type="button" class="fechar-aviso" aria-label="Fechar aviso">×</button>
+            </div>
+            {% endfor %}
+        </section>
+        {% endif %}
+        {% endwith %}
+
+        <!-- Painel de números -->
+        <section class="stats" aria-label="Resumo">
+            <article class="stat">
+                <span class="stat-rotulo">Ordens de serviço</span>
+                <strong class="stat-valor">{{ total }}</strong>
+            </article>
+            <article class="stat">
+                <span class="stat-rotulo">Abertas</span>
+                <strong class="stat-valor cor-aberta">{{ abertas }}</strong>
+            </article>
+            <article class="stat">
+                <span class="stat-rotulo">Em andamento</span>
+                <strong class="stat-valor cor-andamento">{{ andamento }}</strong>
+            </article>
+            <article class="stat">
+                <span class="stat-rotulo">Concluídas</span>
+                <strong class="stat-valor cor-concluida">{{ concluidas }}</strong>
+            </article>
+            <article class="stat stat-destaque">
+                <span class="stat-rotulo">Valor total em ordens</span>
+                <strong class="stat-valor">{{ brl(soma) }}</strong>
+            </article>
+        </section>
+
+        <!-- Abas -->
+        <nav class="abas" role="tablist" aria-label="Seções do sistema">
+            <button type="button" class="aba" role="tab" id="aba-ordens" data-aba="ordens"
+                    aria-controls="painel-ordens" aria-selected="true">
+                Ordens <span class="contador">{{ total }}</span>
+            </button>
+            <button type="button" class="aba" role="tab" id="aba-nova-ordem" data-aba="nova-ordem"
+                    aria-controls="painel-nova-ordem" aria-selected="false" tabindex="-1">
+                Nova ordem
+            </button>
+            <button type="button" class="aba" role="tab" id="aba-novo-veiculo" data-aba="novo-veiculo"
+                    aria-controls="painel-novo-veiculo" aria-selected="false" tabindex="-1">
+                Novo veículo
+            </button>
+            <button type="button" class="aba" role="tab" id="aba-veiculos" data-aba="veiculos"
+                    aria-controls="painel-veiculos" aria-selected="false" tabindex="-1">
+                Veículos <span class="contador">{{ veiculos | length }}</span>
+            </button>
+        </nav>
+
+        <div class="paineis">
+
+            <!-- ABA: Ordens de serviço -->
+            <section class="cartao painel" role="tabpanel" id="painel-ordens" aria-labelledby="aba-ordens">
+                <div class="cabecalho-tabela">
+                    <h2>Ordens de serviço</h2>
+                    <div class="acoes-topo">
+                        <input class="busca" id="busca" type="search" placeholder="Buscar placa, cliente ou serviço" aria-label="Buscar ordens">
+                        <a class="btn-sec" href="{{ url_for('exportar') }}" title="Baixa todos os dados em um arquivo .json">Baixar backup (.json)</a>
+                    </div>
+                </div>
+
+                <div class="filtros" role="group" aria-label="Filtrar por status">
+                    <button type="button" class="chip ativo" data-filtro="">Todas <span>{{ total }}</span></button>
+                    {% for s in status_validos %}
+                    <button type="button" class="chip" data-filtro="{{ s }}">{{ s | capitalize }}</button>
+                    {% endfor %}
+                </div>
+
+                <div class="tabela-rolagem">
+                    <table id="tabela-ordens">
+                        <thead>
+                            <tr>
+                                <th scope="col">Nº</th><th scope="col">Placa</th><th scope="col">Serviço</th><th scope="col">Datas</th>
+                                <th scope="col" class="num">Valor</th><th scope="col">Status</th><th scope="col">Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for o in ordens %}
+                            <tr data-status="{{ o.status }}"
+                                data-texto="{{ (o.placa ~ ' ' ~ o.cliente ~ ' ' ~ o.descricao) | lower }}">
+                                <td class="mudo">#{{ o.id }}</td>
+                                <td><span class="placa">{{ o.placa }}</span></td>
+                                <td>
+                                    {{ o.descricao }}
+                                    <small class="detalhe">{{ o.cliente }}</small>
+                                </td>
+                                <td class="datas">
+                                    {{ o.data_abertura | data }}
+                                    {% if o.data_conclusao %}
+                                    <small class="detalhe">Concluída: {{ o.data_conclusao | data }}</small>
+                                    {% endif %}
+                                </td>
+                                <td class="num">
+                                    <strong>{{ brl(o.valor) }}</strong>
+                                    {% if o.mao_de_obra is not none %}
+                                    <small class="detalhe">M.O. {{ brl(o.mao_de_obra) }} · Peças {{ brl(o.pecas) }}</small>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <form class="form-status" action="{{ url_for('atualizar_status', ordem_id=o.id) }}" method="post">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                        <select name="status" class="status {{ classe[o.status] }}"
+                                                aria-label="Status da ordem {{ o.id }}">
+                                            {% for s in ([o.status] + (transicoes[o.status] | list)) %}
+                                            <option value="{{ s }}" {% if s == o.status %}selected{% endif %}>{{ s | capitalize }}</option>
+                                            {% endfor %}
+                                        </select>
+                                        {% if transicoes[o.status] %}
+                                        <button class="btn-mini" type="submit">Salvar</button>
+                                        {% endif %}
+                                    </form>
+                                </td>
+                                <td>
+                                    <form class="form-excluir" action="{{ url_for('excluir_ordem', ordem_id=o.id) }}" method="post">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                        <button class="btn-excluir" type="submit">Excluir</button>
+                                    </form>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                            <tr class="vazio" id="linha-vazia" {% if ordens %}hidden{% endif %}>
+                                <td colspan="7">
+                                    {% if ordens %}Nenhuma ordem encontrada com esses filtros.{% else %}Nenhuma ordem aberta ainda.{% endif %}
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- ABA: Nova ordem -->
+            <section class="painel" role="tabpanel" id="painel-nova-ordem" aria-labelledby="aba-nova-ordem" hidden>
+                <form class="cartao cartao-form" action="{{ url_for('abrir_ordem') }}" method="post" data-destino="ordens">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <h2>Nova ordem de serviço</h2>
+                    <p class="ajuda">O valor total é mão de obra + peças.</p>
+
+                    <label>Veículo
+                        <select name="veiculo_id" required {% if not veiculos %}disabled{% endif %}>
+                            <option value="">
+                                {% if veiculos %}Selecione o veículo{% else %}Cadastre um veículo primeiro{% endif %}
+                            </option>
+                            {% for v in veiculos %}
+                            <option value="{{ v.id }}" {% if form.get('veiculo_id') == v.id | string %}selected{% endif %}>
+                                {{ v.placa }} · {{ v.modelo }} ({{ v.nome }})
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                    <label>Descrição do serviço
+                        <input name="descricao" placeholder="Ex.: Troca de pastilhas de freio" autocomplete="off"
+                               value="{{ form.get('descricao', '') }}" required>
+                    </label>
+                    <div class="linha">
+                        <label>Mão de obra (R$)
+                            <input name="mao_de_obra" id="mao-de-obra" inputmode="decimal" placeholder="150,00" autocomplete="off"
+                                   value="{{ form.get('mao_de_obra', '') }}" required>
+                        </label>
+                        <label>Peças (R$)
+                            <input name="pecas" id="pecas" inputmode="decimal" placeholder="0,00 (opcional)" autocomplete="off"
+                                   value="{{ form.get('pecas', '') }}">
+                        </label>
+                    </div>
+                    <p class="previa" id="previa-total" aria-live="polite">Total: R$ 0,00</p>
+                    <button class="btn" type="submit" {% if not veiculos %}disabled{% endif %}>Abrir ordem</button>
+                </form>
+            </section>
+
+            <!-- ABA: Novo veículo -->
+            <section class="painel" role="tabpanel" id="painel-novo-veiculo" aria-labelledby="aba-novo-veiculo" hidden>
+                <form class="cartao cartao-form" action="{{ url_for('cadastrar') }}" method="post" data-destino="veiculos">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <h2>Novo veículo</h2>
+                    <p class="ajuda">Se o cliente já existir (mesmo nome e telefone), o veículo é ligado a ele.</p>
+
+                    <div class="linha">
+                        <label>Nome do cliente
+                            <input name="nome" placeholder="Ex.: Maria Silva" autocomplete="off"
+                                   value="{{ form.get('nome', '') }}" required>
+                        </label>
+                        <label>Telefone (opcional)
+                            <input name="telefone" id="telefone" type="tel" inputmode="tel" placeholder="(47) 99999-1234"
+                                   pattern="[0-9 ()+\-]{10,20}" title="DDD + número, ex.: (47) 99999-1234"
+                                   autocomplete="off" value="{{ form.get('telefone', '') }}">
+                        </label>
+                    </div>
+                    <div class="linha">
+                        <label>Placa
+                            <input name="placa" id="placa" placeholder="ABC1D23" maxlength="8"
+                                   pattern="[A-Za-z]{3}-?[0-9][A-Za-z0-9][0-9]{2}"
+                                   title="Formato antigo (ABC1234) ou Mercosul (ABC1D23)"
+                                   autocomplete="off" value="{{ form.get('placa', '') }}" required>
+                        </label>
+                        <label>Modelo
+                            <input name="modelo" placeholder="Ex.: Gol 1.0" autocomplete="off"
+                                   value="{{ form.get('modelo', '') }}" required>
+                        </label>
+                    </div>
+                    <button class="btn" type="submit">Cadastrar veículo</button>
+                </form>
+            </section>
+
+            <!-- ABA: Veículos -->
+            <section class="cartao painel" role="tabpanel" id="painel-veiculos" aria-labelledby="aba-veiculos" hidden>
+                <div class="cabecalho-tabela">
+                    <h2>Veículos cadastrados</h2>
+                </div>
+                <div class="tabela-rolagem">
+                    <table>
+                        <thead>
+                            <tr><th scope="col">Placa</th><th scope="col">Modelo</th><th scope="col">Cliente</th><th scope="col">Telefone</th></tr>
+                        </thead>
+                        <tbody>
+                            {% for v in veiculos %}
+                            <tr>
+                                <td><span class="placa">{{ v.placa }}</span></td>
+                                <td>{{ v.modelo }}</td>
+                                <td>{{ v.nome }}</td>
+                                <td class="mudo">{{ v.telefone | telefone }}</td>
+                            </tr>
+                            {% else %}
+                            <tr class="vazio"><td colspan="4">Nenhum veículo cadastrado ainda.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <footer class="rodape">Sistema de Oficina Mecânica</footer>
+
+    <script src="{{ url_for('static', filename='script.js') }}?v=2" defer></script>
+</body>
+</html>
